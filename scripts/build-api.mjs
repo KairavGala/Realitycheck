@@ -18,6 +18,7 @@ async function buildServerlessFunctions() {
     platform: 'node',
     target: 'node20',
     format: 'esm',
+    packages: 'external',
     outdir: resolve(rootDir, 'api'),
     sourcemap: false,
     banner: {
