@@ -6,7 +6,7 @@ import {
   SupportedInsightsModelIdEnum,
 } from '../types/insights';
 import { generateSensitivityAnalysis } from '../utils/sensitivityAnalysis';
-import { runSimulation } from '@/engine';
+import { runSimulation } from '../../../engine';
 
 export const INSIGHTS_SYSTEM_PROMPT = `You are RealityCheck's Senior Decision Analyst AI.
 RealityCheck is a model-driven, deterministic simulation engine.
@@ -141,7 +141,7 @@ export async function executeGeminiInsights(
   // 3. Trust Boundary Enforcement:
   // Sanitize inputs strictly against registered model schema and execute authoritative server simulation.
   // The server NEVER blindly trusts numerical outputs or sensitivity analysis supplied by the browser client.
-  const { getModel, registerBuiltinModels } = await import('@/engine');
+  const { getModel, registerBuiltinModels } = await import('../../../engine');
   registerBuiltinModels();
   const modelDef = getModel(request.scenarioId);
   if (!modelDef) {

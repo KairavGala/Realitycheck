@@ -85,6 +85,23 @@ export interface InterpretationRequest {
   preferredModelId?: SupportedModelId;
 }
 
+export type InterpretationErrorCode =
+  | 'EMPTY_PROMPT'
+  | 'PROMPT_TOO_LONG'
+  | 'API_KEY_MISSING'
+  | 'API_UNAVAILABLE'
+  | 'API_NOT_FOUND'
+  | 'SERVER_ERROR'
+  | 'GATEWAY_ERROR'
+  | 'RATE_LIMITED'
+  | 'TIMEOUT'
+  | 'SCHEMA_VALIDATION_ERROR'
+  | 'UNSUPPORTED_MODEL'
+  | 'INVALID_MODEL_ID'
+  | 'INVALID_JSON'
+  | 'INVALID_REQUEST'
+  | 'GENERAL_ERROR';
+
 /**
  * Server response envelope returned by /api/interpret.
  */
@@ -92,19 +109,7 @@ export interface InterpretationResponse {
   success: boolean;
   interpretation?: ScenarioInterpretation;
   error?: {
-    code:
-      | 'EMPTY_PROMPT'
-      | 'PROMPT_TOO_LONG'
-      | 'API_KEY_MISSING'
-      | 'API_UNAVAILABLE'
-      | 'RATE_LIMITED'
-      | 'TIMEOUT'
-      | 'SCHEMA_VALIDATION_ERROR'
-      | 'UNSUPPORTED_MODEL'
-      | 'INVALID_MODEL_ID'
-      | 'INVALID_JSON'
-      | 'INVALID_REQUEST'
-      | 'GENERAL_ERROR';
+    code: InterpretationErrorCode;
     message: string;
     details?: unknown;
   };

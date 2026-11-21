@@ -1,5 +1,5 @@
-import { runSimulation, getModel, registerBuiltinModels } from '@/engine';
-import { SimulationResult, SupportedModelId } from '@/types/simulation';
+import { runSimulation, getModel, registerBuiltinModels } from '../../../engine';
+import type { SimulationResult, SupportedModelId } from '../../../types/simulation';
 
 export interface SensitivityVariant {
   inputValue: number;

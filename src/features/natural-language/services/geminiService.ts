@@ -7,7 +7,7 @@ import {
   ExtractedInputItem,
 } from '../types/interpretation';
 import { INTERPRETER_SYSTEM_PROMPT } from '../utils/promptTemplates';
-import { getModel, registerBuiltinModels } from '@/engine';
+import { getModel, registerBuiltinModels } from '../../../engine';
 
 /**
  * Server-side interpretation handler.

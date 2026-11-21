@@ -1,6 +1,7 @@
 import {
   InsightsRequest,
   InsightsResponse,
+  InsightsErrorCode,
   SimulationInsights,
   SimulationInsightsSchema,
 } from '../types/insights';
@@ -30,14 +31,88 @@ export async function requestSimulationInsights(
 
     clearTimeout(timeoutId);
 
-    const json: InsightsResponse = await res.json();
+    const contentType = res.headers?.get ? (res.headers.get('content-type') || '') : '';
+    const isExplicitlyNonJson =
+      contentType !== '' &&
+      !contentType.includes('application/json') &&
+      !contentType.includes('+json');
+
+    if (isExplicitlyNonJson) {
+      let code: InsightsErrorCode = 'API_UNAVAILABLE';
+      let message = 'The AI insights service returned an unexpected response format.';
+
+      if (res.status === 404) {
+        code = 'API_NOT_FOUND';
+        message = 'The AI insights API endpoint was not found (HTTP 404). Please verify deployment configuration.';
+      } else if (res.status === 500) {
+        code = 'SERVER_ERROR';
+        message = 'The AI insights server encountered an internal error (HTTP 500). Please check server logs.';
+      } else if (res.status === 502 || res.status === 504) {
+        code = 'GATEWAY_ERROR';
+        message = `The gateway or serverless function execution failed (HTTP ${res.status}).`;
+      } else if (res.status === 503) {
+        code = 'API_KEY_MISSING';
+        message = 'The AI insights service is temporarily unavailable or Gemini API key is missing (HTTP 503).';
+      } else if (!res.ok) {
+        code = 'API_UNAVAILABLE';
+        message = `AI insights request failed with HTTP status ${res.status}.`;
+      }
+
+      return {
+        success: false,
+        error: {
+          code,
+          message,
+          details: `HTTP ${res.status} (${contentType || 'non-json'})`,
+        },
+      };
+    }
+
+    let json: any;
+    try {
+      json = await res.json();
+    } catch (parseErr: any) {
+      let code: InsightsErrorCode = 'INVALID_JSON';
+      let message = 'Failed to parse JSON response from the AI insights service.';
+
+      if (res.status === 404) {
+        code = 'API_NOT_FOUND';
+        message = 'The AI insights API endpoint was not found (HTTP 404). Please verify deployment configuration.';
+      } else if (res.status === 500) {
+        code = 'SERVER_ERROR';
+        message = 'The AI insights server encountered an internal error (HTTP 500). Please check server logs.';
+      } else if (res.status === 502 || res.status === 504) {
+        code = 'GATEWAY_ERROR';
+        message = `The gateway or serverless function execution failed (HTTP ${res.status}).`;
+      } else if (res.status === 503) {
+        code = 'API_KEY_MISSING';
+        message = 'The AI insights service is temporarily unavailable or Gemini API key is missing (HTTP 503).';
+      }
+
+      return {
+        success: false,
+        error: {
+          code,
+          message,
+          details: `HTTP ${res.status} - ${parseErr?.message || String(parseErr)}`,
+        },
+      };
+    }
 
     if (!res.ok || !json.success) {
       return {
         success: false,
         error: json.error || {
-          code: res.status === 503 ? 'API_KEY_MISSING' : 'API_UNAVAILABLE',
-          message: 'The insights service encountered an error.',
+          code:
+            res.status === 503
+              ? 'API_KEY_MISSING'
+              : res.status === 404
+              ? 'API_NOT_FOUND'
+              : res.status >= 500
+              ? 'SERVER_ERROR'
+              : 'API_UNAVAILABLE',
+          message: json?.message || 'The AI insights service encountered an error.',
+          details: `HTTP ${res.status}`,
         },
       };
     }

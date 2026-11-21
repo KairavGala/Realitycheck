@@ -118,6 +118,9 @@ export type InsightsErrorCode =
   | 'RATE_LIMITED'
   | 'TIMEOUT'
   | 'API_UNAVAILABLE'
+  | 'API_NOT_FOUND'
+  | 'SERVER_ERROR'
+  | 'GATEWAY_ERROR'
   | 'GENERAL_ERROR';
 
 export interface InsightsResponse {
