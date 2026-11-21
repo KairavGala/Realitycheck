@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import handler from './insights';
+import handler from '../src/api/insights';
 
 vi.mock('../src/features/insights/services/geminiInsightsService', () => {
   return {

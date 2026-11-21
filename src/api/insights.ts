@@ -1,12 +1,12 @@
-import { executeGeminiInsights } from '../src/features/insights/services/geminiInsightsService';
+import { executeGeminiInsights } from '../features/insights/services/geminiInsightsService';
 import {
   InsightsRequest,
   InsightsRequestSchema,
   SupportedInsightsModelIdEnum,
-} from '../src/features/insights/types/insights';
+} from '../features/insights/types/insights';
 
 /**
- * Vercel Serverless Function handler for /api/insights
+ * Serverless Function handler for /api/insights
  */
 export default async function handler(req: any, res: any) {
   // 1. Only accept POST requests

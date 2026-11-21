@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import handler from './interpret';
+import handler from '../src/api/interpret';
 import * as geminiService from '../src/features/natural-language/services/geminiService';
 
 afterEach(() => {

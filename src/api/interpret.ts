@@ -1,8 +1,8 @@
-import { executeGeminiInterpretation } from '../src/features/natural-language/services/geminiService';
-import { InterpretationRequest, SupportedModelIdEnum } from '../src/features/natural-language/types/interpretation';
+import { executeGeminiInterpretation } from '../features/natural-language/services/geminiService';
+import { InterpretationRequest, SupportedModelIdEnum } from '../features/natural-language/types/interpretation';
 
 /**
- * Vercel Serverless Function handler for /api/interpret
+ * Serverless Function handler for /api/interpret
  */
 export default async function handler(req: any, res: any) {
   // 1. Only accept POST requests
@@ -96,7 +96,7 @@ export default async function handler(req: any, res: any) {
       : 500;
 
     return res.status(statusCode).json(response);
-  } catch (error: any) {
+  } catch {
     // Sanitize error output - never expose internal stack traces or environment secrets
     return res.status(500).json({
       success: false,
