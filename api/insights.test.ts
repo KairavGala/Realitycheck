@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import handler from '../src/api/insights';
+import * as geminiInsightsService from '../src/features/insights/services/geminiInsightsService';
 
 vi.mock('../src/features/insights/services/geminiInsightsService', () => {
   return {
@@ -26,7 +27,7 @@ vi.mock('../src/features/insights/services/geminiInsightsService', () => {
           whatIfScenarios: [],
           assumptionsAndLimitations: [],
           mode: 'ai',
-          modelUsed: 'gemini-2.5-flash',
+          modelUsed: 'gemini-3.5-flash-lite',
           generatedAt: new Date().toISOString(),
         },
       };
@@ -118,5 +119,22 @@ describe('/api/insights Serverless Endpoint (Module M9)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.jsonData.success).toBe(true);
     expect(res.jsonData.insights.summary).toContain('Compound simulation');
+  });
+
+  it('5. returns 503 API_UNAVAILABLE when insights service is overloaded or unavailable', async () => {
+    vi.spyOn(geminiInsightsService, 'executeGeminiInsights').mockResolvedValueOnce({
+      success: false,
+      error: {
+        code: 'API_UNAVAILABLE',
+        message: 'The Gemini insights service is temporarily unavailable or overloaded. Please try again shortly.',
+      },
+    });
+
+    const { req, res } = createMockReqRes({ method: 'POST', body: validBody });
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(503);
+    expect(res.jsonData.success).toBe(false);
+    expect(res.jsonData.error.code).toBe('API_UNAVAILABLE');
   });
 });

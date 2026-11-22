@@ -363,7 +363,7 @@ export const CreateSimulationPage: React.FC = () => {
                 </p>
                 <div className="rounded-lg bg-black/60 p-3 font-mono text-xs text-emerald-400 border border-white/10 overflow-x-auto">
                   GEMINI_API_KEY=your_gemini_api_key_here<br />
-                  GEMINI_MODEL=gemini-2.5-flash
+                  GEMINI_MODEL=gemini-3.5-flash-lite
                 </div>
                 <p className="text-[11px] text-muted-foreground font-sans">
                   Refer to <code className="text-foreground font-mono">.env.example</code> for configuration details. Alternatively, you can use the built-in offline demo parser below to test all functionality immediately.

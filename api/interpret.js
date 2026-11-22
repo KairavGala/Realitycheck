@@ -12,41 +12,42 @@ var SupportedModelIdEnum = z.enum([
   "business-pricing"
 ]);
 var InputSourceEnum = z.enum(["provided", "default", "clarification"]);
+var nullishString = () => z.string().nullable().optional().transform((val) => val === null ? void 0 : val);
 var ExtractedInputItemSchema = z.object({
   value: z.union([z.number(), z.literal("")]),
   source: InputSourceEnum,
   label: z.string(),
-  unit: z.string().optional(),
-  originalTextSnippet: z.string().optional()
+  unit: nullishString(),
+  originalTextSnippet: nullishString()
 });
 var MissingInputItemSchema = z.object({
   fieldId: z.string(),
   label: z.string(),
-  description: z.string().optional(),
-  reason: z.string().optional(),
-  defaultValue: z.union([z.number(), z.string(), z.boolean()]).optional(),
-  assignedDefault: z.union([z.number(), z.string(), z.boolean()]).optional(),
-  unit: z.string().optional(),
-  suggestedPrompt: z.string().optional()
+  description: nullishString(),
+  reason: nullishString(),
+  defaultValue: z.union([z.number(), z.string(), z.boolean()]).nullable().optional().transform((val) => val === null ? void 0 : val),
+  assignedDefault: z.union([z.number(), z.string(), z.boolean()]).nullable().optional().transform((val) => val === null ? void 0 : val),
+  unit: nullishString(),
+  suggestedPrompt: nullishString()
 });
 var AmbiguousFieldItemSchema = z.object({
   fieldId: z.string(),
-  label: z.string().optional(),
-  userStatedValue: z.union([z.string(), z.number()]).optional(),
-  extractedValue: z.union([z.string(), z.number()]).optional(),
-  issue: z.string().optional(),
-  clarificationQuestion: z.string().optional(),
-  question: z.string().optional()
+  label: nullishString(),
+  userStatedValue: z.union([z.string(), z.number()]).nullable().optional().transform((val) => val === null ? void 0 : val),
+  extractedValue: z.union([z.string(), z.number()]).nullable().optional().transform((val) => val === null ? void 0 : val),
+  issue: nullishString(),
+  clarificationQuestion: nullishString(),
+  question: nullishString()
 });
 var ScenarioInterpretationSchema = z.object({
   selectedModelId: SupportedModelIdEnum,
   confidence: z.number().min(0).max(1),
   interpretationSummary: z.string().min(1),
   extractedInputs: z.record(z.string(), ExtractedInputItemSchema),
-  missingInputs: z.array(MissingInputItemSchema).default([]),
-  ambiguousFields: z.array(AmbiguousFieldItemSchema).default([]),
-  assumptions: z.array(z.string()).default([]),
-  clarificationQuestions: z.array(z.string()).default([])
+  missingInputs: z.array(MissingInputItemSchema).nullable().optional().transform((val) => val ?? []),
+  ambiguousFields: z.array(AmbiguousFieldItemSchema).nullable().optional().transform((val) => val ?? []),
+  assumptions: z.array(z.string()).nullable().optional().transform((val) => val ?? []),
+  clarificationQuestions: z.array(z.string()).nullable().optional().transform((val) => val ?? [])
 });
 
 // src/features/natural-language/utils/promptTemplates.ts
@@ -1005,8 +1006,229 @@ var rawModelOutputSchema = z2.object({
 // src/engine/index.ts
 registerBuiltinModels();
 
+// src/services/geminiDiagnostics.ts
+var DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+function resolveGeminiModel() {
+  const envModel = typeof process !== "undefined" ? process.env?.GEMINI_MODEL?.trim() : void 0;
+  if (!envModel || envModel === "gemini-3.8-flash" || envModel === "gemini-2.5-flash") {
+    return DEFAULT_GEMINI_MODEL;
+  }
+  return envModel;
+}
+function sanitizeMessage(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  return raw.replace(/key=[a-zA-Z0-9_\-]+/gi, "key=[REDACTED]").replace(/AIza[0-9A-Za-z-_]{35}/g, "[REDACTED_API_KEY]").replace(/bearer\s+[a-zA-Z0-9_\-\.]+/gi, "Bearer [REDACTED]").replace(/token=[a-zA-Z0-9_\-]+/gi, "token=[REDACTED]");
+}
+function parseGeminiError(err) {
+  const errorObj = err;
+  const errorName = errorObj?.name || (err instanceof Error ? err.constructor.name : "UnknownError");
+  let rawMessage = typeof errorObj?.message === "string" ? errorObj.message : String(err || "");
+  let googleApiHttpStatus = typeof errorObj?.status === "number" ? errorObj.status : void 0;
+  let googleApiErrorCode = typeof errorObj?.code === "number" || typeof errorObj?.code === "string" ? errorObj.code : void 0;
+  let googleApiErrorStatus;
+  let googleApiReason;
+  try {
+    const parsed = JSON.parse(rawMessage);
+    if (parsed && typeof parsed === "object" && parsed.error) {
+      const gErr = parsed.error;
+      if (typeof gErr.code === "number" && !googleApiHttpStatus) {
+        googleApiHttpStatus = gErr.code;
+      }
+      if (gErr.code !== void 0 && !googleApiErrorCode) {
+        googleApiErrorCode = gErr.code;
+      }
+      if (typeof gErr.status === "string") {
+        googleApiErrorStatus = gErr.status;
+      }
+      if (typeof gErr.message === "string") {
+        rawMessage = gErr.message;
+      }
+      if (Array.isArray(gErr.details)) {
+        const errorInfo = gErr.details.find(
+          (d) => d?.reason || d?.["@type"]?.includes("ErrorInfo")
+        );
+        if (errorInfo?.reason && typeof errorInfo.reason === "string") {
+          googleApiReason = errorInfo.reason;
+        }
+      }
+    }
+  } catch {
+  }
+  if (!googleApiHttpStatus && typeof errorObj?.statusCode === "number") {
+    googleApiHttpStatus = errorObj.statusCode;
+  }
+  return {
+    errorName,
+    errorMessage: sanitizeMessage(rawMessage),
+    googleApiHttpStatus,
+    googleApiErrorCode,
+    googleApiErrorStatus,
+    googleApiReason
+  };
+}
+function classifyGeminiError(parsed) {
+  const { googleApiHttpStatus, googleApiErrorStatus, googleApiReason, errorMessage } = parsed;
+  const msgLower = errorMessage.toLowerCase();
+  if (googleApiHttpStatus === 401 || googleApiErrorStatus === "UNAUTHENTICATED" || googleApiReason === "API_KEY_INVALID" || googleApiReason === "API_KEY_EXPIRED" || msgLower.includes("api key not valid") || msgLower.includes("invalid api key") || msgLower.includes("unauthenticated")) {
+    return "AUTHENTICATION_ERROR";
+  }
+  if (googleApiHttpStatus === 403 || googleApiErrorStatus === "PERMISSION_DENIED" || googleApiReason === "API_KEY_SERVICE_BLOCKED" || googleApiReason === "SERVICE_DISABLED" || msgLower.includes("permission_denied") || msgLower.includes("permission denied") || msgLower.includes("service_disabled") || msgLower.includes("not have permission") || msgLower.includes("callers without established identity")) {
+    return "PERMISSION_ERROR";
+  }
+  if (googleApiHttpStatus === 429 || googleApiErrorStatus === "RESOURCE_EXHAUSTED" || googleApiReason === "RATE_LIMIT_EXCEEDED" || msgLower.includes("resource_exhausted") || msgLower.includes("quota") || msgLower.includes("rate limit") || msgLower.includes("too many requests")) {
+    return "QUOTA_ERROR";
+  }
+  if (googleApiHttpStatus === 404 || googleApiErrorStatus === "NOT_FOUND" || msgLower.includes("not found for api version") || msgLower.includes("is not found") || msgLower.includes("unsupported model") || googleApiHttpStatus === 400 && msgLower.includes("models/")) {
+    return "MODEL_ERROR";
+  }
+  if (parsed.errorName === "AbortError" || parsed.errorName === "TimeoutError" || parsed.errorName === "RequestTimeoutError" || parsed.errorName === "RequestAbortedError" || parsed.errorName === "ConnectionError" || msgLower.includes("timeout") || msgLower.includes("timed out") || msgLower.includes("etimedout") || msgLower.includes("econnrefused") || msgLower.includes("econnreset") || msgLower.includes("enotfound") || msgLower.includes("fetch failed") || msgLower.includes("unable to make request")) {
+    return "NETWORK_TIMEOUT_ERROR";
+  }
+  if (googleApiHttpStatus !== void 0 && googleApiHttpStatus >= 500 || googleApiErrorStatus === "INTERNAL" || googleApiErrorStatus === "UNAVAILABLE") {
+    return "SERVER_ERROR";
+  }
+  return "UNEXPECTED_ERROR";
+}
+function isTransientGeminiError(err) {
+  if (!err) return false;
+  const parsed = parseGeminiError(err);
+  const status = parsed.googleApiHttpStatus;
+  const errorStatus = parsed.googleApiErrorStatus;
+  const msg = parsed.errorMessage.toLowerCase();
+  const errorName = parsed.errorName;
+  if (status === 503 || errorStatus === "UNAVAILABLE") {
+    return true;
+  }
+  if (msg.includes("high demand") || msg.includes("spikes in demand") || msg.includes("temporarily unavailable") || msg.includes("service unavailable")) {
+    return true;
+  }
+  if (status === 502 || status === 504) {
+    return true;
+  }
+  if (errorName === "RequestTimeoutError" || errorName === "ConnectionError" || errorName === "TimeoutError" || errorName === "AbortError" || errorName === "RequestAbortedError" || msg.includes("request timed out") || msg.includes("timeout") || msg.includes("timed out") || msg.includes("etimedout") || msg.includes("econnreset") || msg.includes("econnrefused") || msg.includes("fetch failed") || msg.includes("unable to make request")) {
+    return true;
+  }
+  return false;
+}
+function mapCategoryToClientError(category, endpointType = "interpret") {
+  const serviceName = endpointType === "interpret" ? "interpretation" : "insights";
+  switch (category) {
+    case "AUTHENTICATION_ERROR":
+      return {
+        code: "AUTH_ERROR",
+        message: `The Gemini API key is invalid or unauthenticated. Please verify your GEMINI_API_KEY environment variable.`,
+        httpStatusCode: 401
+      };
+    case "PERMISSION_ERROR":
+      return {
+        code: "PERMISSION_DENIED",
+        message: `Access to the Gemini ${serviceName} service was denied. Please check Google Cloud project permissions and API key restrictions.`,
+        httpStatusCode: 403
+      };
+    case "QUOTA_ERROR":
+      return {
+        code: "RATE_LIMITED",
+        message: "Gemini API rate limit exceeded. Please wait a moment and try again.",
+        httpStatusCode: 429
+      };
+    case "MODEL_ERROR":
+      return {
+        code: "MODEL_ERROR",
+        message: `The configured Gemini AI model is not accessible or not found. Please verify GEMINI_MODEL configuration.`,
+        httpStatusCode: 404
+      };
+    case "NETWORK_TIMEOUT_ERROR":
+      return {
+        code: "API_UNAVAILABLE",
+        message: `The Gemini ${serviceName} service request timed out or encountered network connectivity issues. Please try again shortly.`,
+        httpStatusCode: 503
+      };
+    case "SERVER_ERROR":
+      return {
+        code: "API_UNAVAILABLE",
+        message: `The Gemini ${serviceName} service is temporarily unavailable or overloaded. Please try again shortly.`,
+        httpStatusCode: 503
+      };
+    case "UNEXPECTED_ERROR":
+    default:
+      return {
+        code: "API_UNAVAILABLE",
+        message: `Failed to communicate with the Gemini ${serviceName} service.`,
+        httpStatusCode: 500
+      };
+  }
+}
+function logGeminiDiagnostic(params) {
+  const parsed = parseGeminiError(params.err);
+  const classification = classifyGeminiError(parsed);
+  const endpointType = params.endpointType || (params.endpoint.includes("insights") ? "insights" : "interpret");
+  const clientError = mapCategoryToClientError(classification, endpointType);
+  const logPayload = {
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    endpoint: params.endpoint,
+    classification,
+    error: {
+      name: parsed.errorName,
+      message: parsed.errorMessage,
+      googleApiHttpStatus: parsed.googleApiHttpStatus,
+      googleApiErrorCode: parsed.googleApiErrorCode,
+      googleApiErrorStatus: parsed.googleApiErrorStatus,
+      googleApiReason: parsed.googleApiReason
+    },
+    config: {
+      model: params.configuredModel,
+      isConfiguredModelUsed: true,
+      hasApiKey: Boolean(params.hasApiKey)
+    }
+  };
+  console.error("[RealityCheck:Diagnostic]", JSON.stringify(logPayload));
+  return { classification, clientError, parsed, logPayload };
+}
+
 // src/features/natural-language/services/geminiService.ts
-async function executeGeminiInterpretation(request, apiKey) {
+function calculateRetryDelay(attemptIndex, baseDelaysMs) {
+  const base = baseDelaysMs[attemptIndex] ?? 500;
+  const jitter = Math.floor(Math.random() * (base * 0.2));
+  return base + jitter;
+}
+function normalizeRawInterpretationJson(data) {
+  if (!data || typeof data !== "object") {
+    return data;
+  }
+  const obj = { ...data };
+  if (obj.extractedInputs && typeof obj.extractedInputs === "object") {
+    const normalizedInputs = {};
+    for (const [key, item] of Object.entries(obj.extractedInputs)) {
+      if (item && typeof item === "object") {
+        const normalizedItem = { ...item };
+        if (normalizedItem.originalTextSnippet === null) {
+          delete normalizedItem.originalTextSnippet;
+        }
+        if (normalizedItem.unit === null) {
+          delete normalizedItem.unit;
+        }
+        normalizedInputs[key] = normalizedItem;
+      } else {
+        normalizedInputs[key] = item;
+      }
+    }
+    obj.extractedInputs = normalizedInputs;
+  }
+  if (obj.missingInputs === null) {
+    obj.missingInputs = [];
+  }
+  if (obj.ambiguousFields === null) {
+    obj.ambiguousFields = [];
+  }
+  if (obj.assumptions === null) {
+    obj.assumptions = [];
+  }
+  if (obj.clarificationQuestions === null) {
+    obj.clarificationQuestions = [];
+  }
+  return obj;
+}
+async function executeGeminiInterpretation(request, apiKey, retryOptions) {
   const { prompt, preferredModelId } = request;
   if (!prompt || typeof prompt !== "string" || prompt.trim().length === 0) {
     return {
@@ -1049,27 +1271,50 @@ async function executeGeminiInterpretation(request, apiKey) {
       }
     };
   }
+  const modelName = resolveGeminiModel();
   try {
-    const ai = new GoogleGenAI({ apiKey: resolvedKey });
-    const modelName = typeof process !== "undefined" && process.env?.GEMINI_MODEL || "gemini-2.5-flash";
-    const userMessage = preferredModelId ? `User Scenario Description: "${trimmed}"
-Preferred Model Target: "${preferredModelId}"` : `User Scenario Description: "${trimmed}"`;
-    const response = await ai.models.generateContent({
-      model: modelName,
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: userMessage }]
-        }
-      ],
-      config: {
-        systemInstruction: INTERPRETER_SYSTEM_PROMPT,
-        responseMimeType: "application/json",
-        temperature: 0.1
-        // Low temperature for deterministic, consistent extraction
+    const ai = new GoogleGenAI({
+      apiKey: resolvedKey,
+      httpOptions: {
+        timeout: 1e4
       }
     });
-    const responseText = response.text?.trim();
+    const userMessage = preferredModelId ? `User Scenario Description: "${trimmed}"
+Preferred Model Target: "${preferredModelId}"` : `User Scenario Description: "${trimmed}"`;
+    const maxRetries = retryOptions?.maxRetries ?? 1;
+    const baseDelaysMs = retryOptions?.baseDelaysMs ?? [500];
+    const sleepFn = retryOptions?.sleepFn ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    let response;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        response = await ai.models.generateContent({
+          model: modelName,
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: userMessage }]
+            }
+          ],
+          config: {
+            systemInstruction: INTERPRETER_SYSTEM_PROMPT,
+            responseMimeType: "application/json",
+            temperature: 0.1
+            // Low temperature for deterministic, consistent extraction
+          }
+        });
+        break;
+      } catch (err) {
+        const isTransient = isTransientGeminiError(err);
+        const canRetry = isTransient && attempt < maxRetries;
+        if (canRetry) {
+          const delay = calculateRetryDelay(attempt, baseDelaysMs);
+          await sleepFn(delay);
+          continue;
+        }
+        throw err;
+      }
+    }
+    const responseText = response?.text?.trim();
     if (!responseText) {
       throw new Error("Gemini returned an empty response.");
     }
@@ -1085,7 +1330,8 @@ Preferred Model Target: "${preferredModelId}"` : `User Scenario Description: "${
         }
       };
     }
-    const validationResult = ScenarioInterpretationSchema.safeParse(parsedJson);
+    const normalizedJson = normalizeRawInterpretationJson(parsedJson);
+    const validationResult = ScenarioInterpretationSchema.safeParse(normalizedJson);
     if (!validationResult.success) {
       return {
         success: false,
@@ -1144,30 +1390,18 @@ Preferred Model Target: "${preferredModelId}"` : `User Scenario Description: "${
       }
     };
   } catch (err) {
-    const errorMsg = String(err?.message || err);
-    if (errorMsg.includes("429") || errorMsg.toLowerCase().includes("quota") || errorMsg.toLowerCase().includes("rate limit")) {
-      return {
-        success: false,
-        error: {
-          code: "RATE_LIMITED",
-          message: "Gemini API rate limit exceeded. Please wait a moment and try again."
-        }
-      };
-    }
-    if (errorMsg.toLowerCase().includes("timeout") || errorMsg.toLowerCase().includes("timed out")) {
-      return {
-        success: false,
-        error: {
-          code: "TIMEOUT",
-          message: "Interpretation request timed out. Please try again."
-        }
-      };
-    }
+    const { clientError } = logGeminiDiagnostic({
+      endpoint: "/api/interpret",
+      err,
+      configuredModel: modelName,
+      hasApiKey: Boolean(resolvedKey),
+      endpointType: "interpret"
+    });
     return {
       success: false,
       error: {
-        code: "API_UNAVAILABLE",
-        message: "Failed to communicate with the Gemini interpretation service."
+        code: clientError.code,
+        message: clientError.message
       }
     };
   }
@@ -1243,9 +1477,16 @@ async function handler(req, res) {
       prompt: trimmed,
       preferredModelId: body.preferredModelId
     });
-    const statusCode = response.success ? 200 : response.error?.code === "API_KEY_MISSING" ? 503 : response.error?.code === "EMPTY_PROMPT" || response.error?.code === "PROMPT_TOO_LONG" || response.error?.code === "INVALID_MODEL_ID" ? 400 : response.error?.code === "RATE_LIMITED" ? 429 : 500;
+    const statusCode = response.success ? 200 : response.error?.code === "API_KEY_MISSING" || response.error?.code === "API_UNAVAILABLE" ? 503 : response.error?.code === "RATE_LIMITED" ? 429 : response.error?.code === "AUTH_ERROR" ? 401 : response.error?.code === "PERMISSION_DENIED" ? 403 : response.error?.code === "MODEL_ERROR" || response.error?.code === "UNSUPPORTED_MODEL" || response.error?.code === "API_NOT_FOUND" ? 404 : response.error?.code === "TIMEOUT" ? 504 : response.error?.code === "EMPTY_PROMPT" || response.error?.code === "PROMPT_TOO_LONG" || response.error?.code === "INVALID_MODEL_ID" || response.error?.code === "INVALID_JSON" || response.error?.code === "INVALID_REQUEST" ? 400 : 500;
     return res.status(statusCode).json(response);
-  } catch {
+  } catch (err) {
+    logGeminiDiagnostic({
+      endpoint: "/api/interpret",
+      err,
+      configuredModel: resolveGeminiModel(),
+      hasApiKey: Boolean(typeof process !== "undefined" && process.env?.GEMINI_API_KEY),
+      endpointType: "interpret"
+    });
     return res.status(500).json({
       success: false,
       error: {

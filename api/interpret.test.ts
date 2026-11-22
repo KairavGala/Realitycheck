@@ -122,4 +122,21 @@ describe('API Route Handler /api/interpret Audit', () => {
     expect(res.jsonData.success).toBe(true);
     expect(res.jsonData.interpretation.selectedModelId).toBe('compound-growth');
   });
+
+  it('8. returns 503 API_UNAVAILABLE when service is overloaded or unavailable', async () => {
+    vi.spyOn(geminiService, 'executeGeminiInterpretation').mockResolvedValue({
+      success: false,
+      error: {
+        code: 'API_UNAVAILABLE',
+        message: 'The Gemini interpretation service is temporarily unavailable or overloaded. Please try again shortly.',
+      },
+    });
+
+    const { req, res } = createMockReqRes('POST', { prompt: 'Invest 10k monthly for 5 years' });
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(503);
+    expect(res.jsonData.success).toBe(false);
+    expect(res.jsonData.error.code).toBe('API_UNAVAILABLE');
+  });
 });

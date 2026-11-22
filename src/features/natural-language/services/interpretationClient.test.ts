@@ -146,6 +146,60 @@ describe('interpretationClient error handling and resilience', () => {
     expect(result.error?.message).toContain('timed out');
   });
 
+  it('sets default timeout to 30 seconds (30000ms) when timeoutMs is omitted', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        success: true,
+        interpretation: validInterpretationData,
+      }),
+    });
+
+    await requestScenarioInterpretation({ prompt: 'Save 10000 for 10 years' });
+
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 30000);
+  });
+
+  it('handles HTTP 503 API_UNAVAILABLE response from exhausted retries', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        success: false,
+        error: {
+          code: 'API_UNAVAILABLE',
+          message: 'The Gemini interpretation service is temporarily unavailable or overloaded. Please try again shortly.',
+        },
+      }),
+    });
+
+    const result = await requestScenarioInterpretation({ prompt: 'Save 10000 for 10 years' });
+    expect(result.success).toBe(false);
+    expect(result.error?.code).toBe('API_UNAVAILABLE');
+    expect(result.error?.message).toContain('temporarily unavailable or overloaded');
+  });
+
+  it('respects explicit custom timeout values when provided', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        success: true,
+        interpretation: validInterpretationData,
+      }),
+    });
+
+    await requestScenarioInterpretation({ prompt: 'Save 10000 for 10 years' }, 5000);
+
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 5000);
+  });
+
   it('handles malformed JSON with application/json header', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true,

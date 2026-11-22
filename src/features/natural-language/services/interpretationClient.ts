@@ -13,7 +13,7 @@ import { interpretScenarioHeuristic } from '../utils/heuristicParser';
  */
 export async function requestScenarioInterpretation(
   request: InterpretationRequest,
-  timeoutMs = 15000
+  timeoutMs = 30000
 ): Promise<InterpretationResponse> {
   const { prompt, preferredModelId } = request;
 

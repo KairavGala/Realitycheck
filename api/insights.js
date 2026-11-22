@@ -1502,6 +1502,166 @@ function generateSensitivityAnalysis(modelId, baselineInputs, baselineResult) {
 
 // src/features/insights/services/geminiInsightsService.ts
 init_engine();
+
+// src/services/geminiDiagnostics.ts
+var DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+function resolveGeminiModel() {
+  const envModel = typeof process !== "undefined" ? process.env?.GEMINI_MODEL?.trim() : void 0;
+  if (!envModel || envModel === "gemini-3.8-flash" || envModel === "gemini-2.5-flash") {
+    return DEFAULT_GEMINI_MODEL;
+  }
+  return envModel;
+}
+function sanitizeMessage(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  return raw.replace(/key=[a-zA-Z0-9_\-]+/gi, "key=[REDACTED]").replace(/AIza[0-9A-Za-z-_]{35}/g, "[REDACTED_API_KEY]").replace(/bearer\s+[a-zA-Z0-9_\-\.]+/gi, "Bearer [REDACTED]").replace(/token=[a-zA-Z0-9_\-]+/gi, "token=[REDACTED]");
+}
+function parseGeminiError(err) {
+  const errorObj = err;
+  const errorName = errorObj?.name || (err instanceof Error ? err.constructor.name : "UnknownError");
+  let rawMessage = typeof errorObj?.message === "string" ? errorObj.message : String(err || "");
+  let googleApiHttpStatus = typeof errorObj?.status === "number" ? errorObj.status : void 0;
+  let googleApiErrorCode = typeof errorObj?.code === "number" || typeof errorObj?.code === "string" ? errorObj.code : void 0;
+  let googleApiErrorStatus;
+  let googleApiReason;
+  try {
+    const parsed = JSON.parse(rawMessage);
+    if (parsed && typeof parsed === "object" && parsed.error) {
+      const gErr = parsed.error;
+      if (typeof gErr.code === "number" && !googleApiHttpStatus) {
+        googleApiHttpStatus = gErr.code;
+      }
+      if (gErr.code !== void 0 && !googleApiErrorCode) {
+        googleApiErrorCode = gErr.code;
+      }
+      if (typeof gErr.status === "string") {
+        googleApiErrorStatus = gErr.status;
+      }
+      if (typeof gErr.message === "string") {
+        rawMessage = gErr.message;
+      }
+      if (Array.isArray(gErr.details)) {
+        const errorInfo = gErr.details.find(
+          (d) => d?.reason || d?.["@type"]?.includes("ErrorInfo")
+        );
+        if (errorInfo?.reason && typeof errorInfo.reason === "string") {
+          googleApiReason = errorInfo.reason;
+        }
+      }
+    }
+  } catch {
+  }
+  if (!googleApiHttpStatus && typeof errorObj?.statusCode === "number") {
+    googleApiHttpStatus = errorObj.statusCode;
+  }
+  return {
+    errorName,
+    errorMessage: sanitizeMessage(rawMessage),
+    googleApiHttpStatus,
+    googleApiErrorCode,
+    googleApiErrorStatus,
+    googleApiReason
+  };
+}
+function classifyGeminiError(parsed) {
+  const { googleApiHttpStatus, googleApiErrorStatus, googleApiReason, errorMessage } = parsed;
+  const msgLower = errorMessage.toLowerCase();
+  if (googleApiHttpStatus === 401 || googleApiErrorStatus === "UNAUTHENTICATED" || googleApiReason === "API_KEY_INVALID" || googleApiReason === "API_KEY_EXPIRED" || msgLower.includes("api key not valid") || msgLower.includes("invalid api key") || msgLower.includes("unauthenticated")) {
+    return "AUTHENTICATION_ERROR";
+  }
+  if (googleApiHttpStatus === 403 || googleApiErrorStatus === "PERMISSION_DENIED" || googleApiReason === "API_KEY_SERVICE_BLOCKED" || googleApiReason === "SERVICE_DISABLED" || msgLower.includes("permission_denied") || msgLower.includes("permission denied") || msgLower.includes("service_disabled") || msgLower.includes("not have permission") || msgLower.includes("callers without established identity")) {
+    return "PERMISSION_ERROR";
+  }
+  if (googleApiHttpStatus === 429 || googleApiErrorStatus === "RESOURCE_EXHAUSTED" || googleApiReason === "RATE_LIMIT_EXCEEDED" || msgLower.includes("resource_exhausted") || msgLower.includes("quota") || msgLower.includes("rate limit") || msgLower.includes("too many requests")) {
+    return "QUOTA_ERROR";
+  }
+  if (googleApiHttpStatus === 404 || googleApiErrorStatus === "NOT_FOUND" || msgLower.includes("not found for api version") || msgLower.includes("is not found") || msgLower.includes("unsupported model") || googleApiHttpStatus === 400 && msgLower.includes("models/")) {
+    return "MODEL_ERROR";
+  }
+  if (parsed.errorName === "AbortError" || parsed.errorName === "TimeoutError" || parsed.errorName === "RequestTimeoutError" || parsed.errorName === "RequestAbortedError" || parsed.errorName === "ConnectionError" || msgLower.includes("timeout") || msgLower.includes("timed out") || msgLower.includes("etimedout") || msgLower.includes("econnrefused") || msgLower.includes("econnreset") || msgLower.includes("enotfound") || msgLower.includes("fetch failed") || msgLower.includes("unable to make request")) {
+    return "NETWORK_TIMEOUT_ERROR";
+  }
+  if (googleApiHttpStatus !== void 0 && googleApiHttpStatus >= 500 || googleApiErrorStatus === "INTERNAL" || googleApiErrorStatus === "UNAVAILABLE") {
+    return "SERVER_ERROR";
+  }
+  return "UNEXPECTED_ERROR";
+}
+function mapCategoryToClientError(category, endpointType = "interpret") {
+  const serviceName = endpointType === "interpret" ? "interpretation" : "insights";
+  switch (category) {
+    case "AUTHENTICATION_ERROR":
+      return {
+        code: "AUTH_ERROR",
+        message: `The Gemini API key is invalid or unauthenticated. Please verify your GEMINI_API_KEY environment variable.`,
+        httpStatusCode: 401
+      };
+    case "PERMISSION_ERROR":
+      return {
+        code: "PERMISSION_DENIED",
+        message: `Access to the Gemini ${serviceName} service was denied. Please check Google Cloud project permissions and API key restrictions.`,
+        httpStatusCode: 403
+      };
+    case "QUOTA_ERROR":
+      return {
+        code: "RATE_LIMITED",
+        message: "Gemini API rate limit exceeded. Please wait a moment and try again.",
+        httpStatusCode: 429
+      };
+    case "MODEL_ERROR":
+      return {
+        code: "MODEL_ERROR",
+        message: `The configured Gemini AI model is not accessible or not found. Please verify GEMINI_MODEL configuration.`,
+        httpStatusCode: 404
+      };
+    case "NETWORK_TIMEOUT_ERROR":
+      return {
+        code: "API_UNAVAILABLE",
+        message: `The Gemini ${serviceName} service request timed out or encountered network connectivity issues. Please try again shortly.`,
+        httpStatusCode: 503
+      };
+    case "SERVER_ERROR":
+      return {
+        code: "API_UNAVAILABLE",
+        message: `The Gemini ${serviceName} service is temporarily unavailable or overloaded. Please try again shortly.`,
+        httpStatusCode: 503
+      };
+    case "UNEXPECTED_ERROR":
+    default:
+      return {
+        code: "API_UNAVAILABLE",
+        message: `Failed to communicate with the Gemini ${serviceName} service.`,
+        httpStatusCode: 500
+      };
+  }
+}
+function logGeminiDiagnostic(params) {
+  const parsed = parseGeminiError(params.err);
+  const classification = classifyGeminiError(parsed);
+  const endpointType = params.endpointType || (params.endpoint.includes("insights") ? "insights" : "interpret");
+  const clientError = mapCategoryToClientError(classification, endpointType);
+  const logPayload = {
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    endpoint: params.endpoint,
+    classification,
+    error: {
+      name: parsed.errorName,
+      message: parsed.errorMessage,
+      googleApiHttpStatus: parsed.googleApiHttpStatus,
+      googleApiErrorCode: parsed.googleApiErrorCode,
+      googleApiErrorStatus: parsed.googleApiErrorStatus,
+      googleApiReason: parsed.googleApiReason
+    },
+    config: {
+      model: params.configuredModel,
+      isConfiguredModelUsed: true,
+      hasApiKey: Boolean(params.hasApiKey)
+    }
+  };
+  console.error("[RealityCheck:Diagnostic]", JSON.stringify(logPayload));
+  return { classification, clientError, parsed, logPayload };
+}
+
+// src/features/insights/services/geminiInsightsService.ts
 var INSIGHTS_SYSTEM_PROMPT = `You are RealityCheck's Senior Decision Analyst AI.
 RealityCheck is a model-driven, deterministic simulation engine.
 
@@ -1571,7 +1731,7 @@ Return ONLY a valid JSON object matching this schema:
     }
   ],
   "mode": "ai",
-  "modelUsed": "gemini-2.5-flash",
+  "modelUsed": "gemini-3.5-flash-lite",
   "generatedAt": "ISO date string"
 }
 `;
@@ -1671,9 +1831,14 @@ async function executeGeminiInsights(request, apiKey) {
     null,
     2
   );
+  const modelName = resolveGeminiModel();
   try {
-    const ai = new GoogleGenAI({ apiKey: resolvedKey });
-    const modelName = typeof process !== "undefined" && process.env?.GEMINI_MODEL || "gemini-2.5-flash";
+    const ai = new GoogleGenAI({
+      apiKey: resolvedKey,
+      httpOptions: {
+        timeout: 1e4
+      }
+    });
     const response = await ai.models.generateContent({
       model: modelName,
       contents: [
@@ -1726,30 +1891,18 @@ async function executeGeminiInsights(request, apiKey) {
       insights: validationResult.data
     };
   } catch (err) {
-    const errorMsg = String(err?.message || err);
-    if (errorMsg.includes("429") || errorMsg.toLowerCase().includes("quota") || errorMsg.toLowerCase().includes("rate limit")) {
-      return {
-        success: false,
-        error: {
-          code: "RATE_LIMITED",
-          message: "Gemini API rate limit exceeded. Please wait a moment and try again."
-        }
-      };
-    }
-    if (errorMsg.toLowerCase().includes("timeout") || errorMsg.toLowerCase().includes("timed out")) {
-      return {
-        success: false,
-        error: {
-          code: "TIMEOUT",
-          message: "AI insights request timed out. Please try again."
-        }
-      };
-    }
+    const { clientError } = logGeminiDiagnostic({
+      endpoint: "/api/insights",
+      err,
+      configuredModel: modelName,
+      hasApiKey: Boolean(resolvedKey),
+      endpointType: "insights"
+    });
     return {
       success: false,
       error: {
-        code: "API_UNAVAILABLE",
-        message: "Failed to communicate with the Gemini insights service."
+        code: clientError.code,
+        message: clientError.message
       }
     };
   }
@@ -1812,9 +1965,16 @@ async function handler(req, res) {
   }
   try {
     const response = await executeGeminiInsights(validRequest);
-    const statusCode = response.success ? 200 : response.error?.code === "API_KEY_MISSING" ? 503 : response.error?.code === "INVALID_REQUEST" || response.error?.code === "INVALID_MODEL_ID" || response.error?.code === "INVALID_JSON" ? 400 : response.error?.code === "RATE_LIMITED" ? 429 : 500;
+    const statusCode = response.success ? 200 : response.error?.code === "API_KEY_MISSING" || response.error?.code === "API_UNAVAILABLE" ? 503 : response.error?.code === "RATE_LIMITED" ? 429 : response.error?.code === "AUTH_ERROR" ? 401 : response.error?.code === "PERMISSION_DENIED" ? 403 : response.error?.code === "MODEL_ERROR" || response.error?.code === "API_NOT_FOUND" ? 404 : response.error?.code === "TIMEOUT" ? 504 : response.error?.code === "INVALID_REQUEST" || response.error?.code === "INVALID_MODEL_ID" || response.error?.code === "INVALID_JSON" ? 400 : 500;
     return res.status(statusCode).json(response);
-  } catch {
+  } catch (err) {
+    logGeminiDiagnostic({
+      endpoint: "/api/insights",
+      err,
+      configuredModel: resolveGeminiModel(),
+      hasApiKey: Boolean(typeof process !== "undefined" && process.env?.GEMINI_API_KEY),
+      endpointType: "insights"
+    });
     return res.status(500).json({
       success: false,
       error: {

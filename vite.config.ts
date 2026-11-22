@@ -1,11 +1,27 @@
-﻿import { defineConfig, Plugin } from 'vite';
+﻿import { defineConfig, loadEnv, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
-function devApiMiddlewarePlugin(): Plugin {
+export function populateLocalDevEnv(
+  loadedEnv: Record<string, string>,
+  targetProcessEnv: NodeJS.ProcessEnv = process.env
+) {
+  if (loadedEnv.GEMINI_API_KEY && !targetProcessEnv.GEMINI_API_KEY) {
+    targetProcessEnv.GEMINI_API_KEY = loadedEnv.GEMINI_API_KEY;
+  }
+  if (loadedEnv.GEMINI_MODEL && !targetProcessEnv.GEMINI_MODEL) {
+    targetProcessEnv.GEMINI_MODEL = loadedEnv.GEMINI_MODEL;
+  }
+}
+
+export function devApiMiddlewarePlugin(): Plugin {
   return {
     name: 'dev-api-middleware',
     configureServer(server) {
+      // Load local environment variables (.env, .env.local, etc.) into Node process.env for local development API handlers
+      const env = loadEnv(server.config.mode, process.cwd(), '');
+      populateLocalDevEnv(env);
+
       server.middlewares.use(async (req, res, next) => {
         if (req.url === '/api/interpret' && req.method === 'POST') {
           let bodyStr = '';
@@ -38,7 +54,8 @@ function devApiMiddlewarePlugin(): Plugin {
               const result = await executeGeminiInterpretation(body);
               const statusCode = result.success
                 ? 200
-                : result.error?.code === 'API_KEY_MISSING'
+                : result.error?.code === 'API_KEY_MISSING' ||
+                  result.error?.code === 'API_UNAVAILABLE'
                 ? 503
                 : result.error?.code === 'EMPTY_PROMPT' ||
                   result.error?.code === 'PROMPT_TOO_LONG' ||
@@ -99,7 +116,8 @@ function devApiMiddlewarePlugin(): Plugin {
               const result = await executeGeminiInsights(body);
               const statusCode = result.success
                 ? 200
-                : result.error?.code === 'API_KEY_MISSING'
+                : result.error?.code === 'API_KEY_MISSING' ||
+                  result.error?.code === 'API_UNAVAILABLE'
                 ? 503
                 : result.error?.code === 'INVALID_REQUEST' ||
                   result.error?.code === 'INVALID_MODEL_ID' ||

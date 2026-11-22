@@ -2,12 +2,78 @@ import { GoogleGenAI } from '@google/genai';
 import {
   InterpretationRequest,
   InterpretationResponse,
+  InterpretationErrorCode,
   ScenarioInterpretationSchema,
   SupportedModelIdEnum,
   ExtractedInputItem,
 } from '../types/interpretation';
 import { INTERPRETER_SYSTEM_PROMPT } from '../utils/promptTemplates';
 import { getModel, registerBuiltinModels } from '../../../engine';
+import {
+  logGeminiDiagnostic,
+  resolveGeminiModel,
+  isTransientGeminiError,
+} from '../../../services/geminiDiagnostics';
+
+export interface InterpretationRetryOptions {
+  maxRetries?: number;
+  baseDelaysMs?: number[];
+  sleepFn?: (ms: number) => Promise<void>;
+}
+
+function calculateRetryDelay(attemptIndex: number, baseDelaysMs: number[]): number {
+  const base = baseDelaysMs[attemptIndex] ?? 500;
+  // Short exponential backoff with ~10-20% jitter
+  const jitter = Math.floor(Math.random() * (base * 0.2));
+  return base + jitter;
+}
+
+/**
+ * Normalizes raw JSON returned by Gemini before schema validation.
+ * Converts null values on optional properties to undefined and ensures array defaults,
+ * preventing validation failures from LLM null outputs on optional fields.
+ */
+export function normalizeRawInterpretationJson(data: unknown): unknown {
+  if (!data || typeof data !== 'object') {
+    return data;
+  }
+
+  const obj = { ...(data as Record<string, any>) };
+
+  if (obj.extractedInputs && typeof obj.extractedInputs === 'object') {
+    const normalizedInputs: Record<string, any> = {};
+    for (const [key, item] of Object.entries(obj.extractedInputs)) {
+      if (item && typeof item === 'object') {
+        const normalizedItem = { ...(item as Record<string, any>) };
+        if (normalizedItem.originalTextSnippet === null) {
+          delete normalizedItem.originalTextSnippet;
+        }
+        if (normalizedItem.unit === null) {
+          delete normalizedItem.unit;
+        }
+        normalizedInputs[key] = normalizedItem;
+      } else {
+        normalizedInputs[key] = item;
+      }
+    }
+    obj.extractedInputs = normalizedInputs;
+  }
+
+  if (obj.missingInputs === null) {
+    obj.missingInputs = [];
+  }
+  if (obj.ambiguousFields === null) {
+    obj.ambiguousFields = [];
+  }
+  if (obj.assumptions === null) {
+    obj.assumptions = [];
+  }
+  if (obj.clarificationQuestions === null) {
+    obj.clarificationQuestions = [];
+  }
+
+  return obj;
+}
 
 /**
  * Server-side interpretation handler.
@@ -19,7 +85,8 @@ import { getModel, registerBuiltinModels } from '../../../engine';
  */
 export async function executeGeminiInterpretation(
   request: InterpretationRequest,
-  apiKey?: string
+  apiKey?: string,
+  retryOptions?: InterpretationRetryOptions
 ): Promise<InterpretationResponse> {
   const { prompt, preferredModelId } = request;
 
@@ -73,31 +140,62 @@ export async function executeGeminiInterpretation(
     };
   }
 
-  // 4. Invoke Google Gemini via official @google/genai SDK
+  // 4. Invoke Google Gemini via official @google/genai SDK with bounded retry for transient errors
+  const modelName = resolveGeminiModel();
+
   try {
-    const ai = new GoogleGenAI({ apiKey: resolvedKey });
-    const modelName = (typeof process !== 'undefined' && process.env?.GEMINI_MODEL) || 'gemini-2.5-flash';
+    const ai = new GoogleGenAI({
+      apiKey: resolvedKey,
+      httpOptions: {
+        timeout: 10000,
+      },
+    });
 
     const userMessage = preferredModelId
       ? `User Scenario Description: "${trimmed}"\nPreferred Model Target: "${preferredModelId}"`
       : `User Scenario Description: "${trimmed}"`;
 
-    const response = await ai.models.generateContent({
-      model: modelName,
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: userMessage }],
-        },
-      ],
-      config: {
-        systemInstruction: INTERPRETER_SYSTEM_PROMPT,
-        responseMimeType: 'application/json',
-        temperature: 0.1, // Low temperature for deterministic, consistent extraction
-      },
-    });
+    const maxRetries = retryOptions?.maxRetries ?? 1;
+    const baseDelaysMs = retryOptions?.baseDelaysMs ?? [500];
+    const sleepFn =
+      retryOptions?.sleepFn ??
+      ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
 
-    const responseText = response.text?.trim();
+    let response: any;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        response = await ai.models.generateContent({
+          model: modelName,
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: userMessage }],
+            },
+          ],
+          config: {
+            systemInstruction: INTERPRETER_SYSTEM_PROMPT,
+            responseMimeType: 'application/json',
+            temperature: 0.1, // Low temperature for deterministic, consistent extraction
+          },
+        });
+        break; // Generation succeeded
+      } catch (err: unknown) {
+        const isTransient = isTransientGeminiError(err);
+        const canRetry = isTransient && attempt < maxRetries;
+
+        if (canRetry) {
+          const delay = calculateRetryDelay(attempt, baseDelaysMs);
+          await sleepFn(delay);
+          continue;
+        }
+
+        // Permanent failure or max retries exhausted: rethrow to be caught by diagnostic logger
+        throw err;
+      }
+    }
+
+    const responseText = response?.text?.trim();
     if (!responseText) {
       throw new Error('Gemini returned an empty response.');
     }
@@ -116,8 +214,9 @@ export async function executeGeminiInterpretation(
       };
     }
 
-    // 6. Strict Zod Schema Validation
-    const validationResult = ScenarioInterpretationSchema.safeParse(parsedJson);
+    // 6. Strict Zod Schema Validation with pre-normalization
+    const normalizedJson = normalizeRawInterpretationJson(parsedJson);
+    const validationResult = ScenarioInterpretationSchema.safeParse(normalizedJson);
     if (!validationResult.success) {
       return {
         success: false,
@@ -185,37 +284,19 @@ export async function executeGeminiInterpretation(
       },
     };
   } catch (err: any) {
-    const errorMsg = String(err?.message || err);
-
-    if (
-      errorMsg.includes('429') ||
-      errorMsg.toLowerCase().includes('quota') ||
-      errorMsg.toLowerCase().includes('rate limit')
-    ) {
-      return {
-        success: false,
-        error: {
-          code: 'RATE_LIMITED',
-          message: 'Gemini API rate limit exceeded. Please wait a moment and try again.',
-        },
-      };
-    }
-
-    if (errorMsg.toLowerCase().includes('timeout') || errorMsg.toLowerCase().includes('timed out')) {
-      return {
-        success: false,
-        error: {
-          code: 'TIMEOUT',
-          message: 'Interpretation request timed out. Please try again.',
-        },
-      };
-    }
+    const { clientError } = logGeminiDiagnostic({
+      endpoint: '/api/interpret',
+      err,
+      configuredModel: modelName,
+      hasApiKey: Boolean(resolvedKey),
+      endpointType: 'interpret',
+    });
 
     return {
       success: false,
       error: {
-        code: 'API_UNAVAILABLE',
-        message: 'Failed to communicate with the Gemini interpretation service.',
+        code: clientError.code as InterpretationErrorCode,
+        message: clientError.message,
       },
     };
   }

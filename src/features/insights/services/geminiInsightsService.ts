@@ -2,11 +2,13 @@ import { GoogleGenAI } from '@google/genai';
 import {
   InsightsRequest,
   InsightsResponse,
+  InsightsErrorCode,
   SimulationInsightsSchema,
   SupportedInsightsModelIdEnum,
 } from '../types/insights';
 import { generateSensitivityAnalysis } from '../utils/sensitivityAnalysis';
 import { runSimulation } from '../../../engine';
+import { logGeminiDiagnostic, resolveGeminiModel } from '../../../services/geminiDiagnostics';
 
 export const INSIGHTS_SYSTEM_PROMPT = `You are RealityCheck's Senior Decision Analyst AI.
 RealityCheck is a model-driven, deterministic simulation engine.
@@ -77,7 +79,7 @@ Return ONLY a valid JSON object matching this schema:
     }
   ],
   "mode": "ai",
-  "modelUsed": "gemini-2.5-flash",
+  "modelUsed": "gemini-3.5-flash-lite",
   "generatedAt": "ISO date string"
 }
 `;
@@ -212,10 +214,15 @@ export async function executeGeminiInsights(
   );
 
   // 5. Invoke Google Gemini via official @google/genai SDK
+  const modelName = resolveGeminiModel();
+
   try {
-    const ai = new GoogleGenAI({ apiKey: resolvedKey });
-    const modelName =
-      (typeof process !== 'undefined' && process.env?.GEMINI_MODEL) || 'gemini-2.5-flash';
+    const ai = new GoogleGenAI({
+      apiKey: resolvedKey,
+      httpOptions: {
+        timeout: 10000,
+      },
+    });
 
     const response = await ai.models.generateContent({
       model: modelName,
@@ -276,37 +283,19 @@ export async function executeGeminiInsights(
       insights: validationResult.data,
     };
   } catch (err: any) {
-    const errorMsg = String(err?.message || err);
-
-    if (
-      errorMsg.includes('429') ||
-      errorMsg.toLowerCase().includes('quota') ||
-      errorMsg.toLowerCase().includes('rate limit')
-    ) {
-      return {
-        success: false,
-        error: {
-          code: 'RATE_LIMITED',
-          message: 'Gemini API rate limit exceeded. Please wait a moment and try again.',
-        },
-      };
-    }
-
-    if (errorMsg.toLowerCase().includes('timeout') || errorMsg.toLowerCase().includes('timed out')) {
-      return {
-        success: false,
-        error: {
-          code: 'TIMEOUT',
-          message: 'AI insights request timed out. Please try again.',
-        },
-      };
-    }
+    const { clientError } = logGeminiDiagnostic({
+      endpoint: '/api/insights',
+      err,
+      configuredModel: modelName,
+      hasApiKey: Boolean(resolvedKey),
+      endpointType: 'insights',
+    });
 
     return {
       success: false,
       error: {
-        code: 'API_UNAVAILABLE',
-        message: 'Failed to communicate with the Gemini insights service.',
+        code: clientError.code as InsightsErrorCode,
+        message: clientError.message,
       },
     };
   }

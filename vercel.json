@@ -1,4 +1,12 @@
 {
+  "functions": {
+    "api/interpret.js": {
+      "maxDuration": 35
+    },
+    "api/insights.js": {
+      "maxDuration": 35
+    }
+  },
   "rewrites": [
     {
       "source": "/(.*)",

@@ -1,5 +1,6 @@
 import { executeGeminiInterpretation } from '../features/natural-language/services/geminiService';
 import { InterpretationRequest, SupportedModelIdEnum } from '../features/natural-language/types/interpretation';
+import { logGeminiDiagnostic, resolveGeminiModel } from '../services/geminiDiagnostics';
 
 /**
  * Serverless Function handler for /api/interpret
@@ -87,16 +88,36 @@ export default async function handler(req: any, res: any) {
 
     const statusCode = response.success
       ? 200
-      : response.error?.code === 'API_KEY_MISSING'
+      : response.error?.code === 'API_KEY_MISSING' || response.error?.code === 'API_UNAVAILABLE'
       ? 503
-      : response.error?.code === 'EMPTY_PROMPT' || response.error?.code === 'PROMPT_TOO_LONG' || response.error?.code === 'INVALID_MODEL_ID'
-      ? 400
       : response.error?.code === 'RATE_LIMITED'
       ? 429
+      : response.error?.code === 'AUTH_ERROR'
+      ? 401
+      : response.error?.code === 'PERMISSION_DENIED'
+      ? 403
+      : response.error?.code === 'MODEL_ERROR' || response.error?.code === 'UNSUPPORTED_MODEL' || response.error?.code === 'API_NOT_FOUND'
+      ? 404
+      : response.error?.code === 'TIMEOUT'
+      ? 504
+      : response.error?.code === 'EMPTY_PROMPT' ||
+        response.error?.code === 'PROMPT_TOO_LONG' ||
+        response.error?.code === 'INVALID_MODEL_ID' ||
+        response.error?.code === 'INVALID_JSON' ||
+        response.error?.code === 'INVALID_REQUEST'
+      ? 400
       : 500;
 
     return res.status(statusCode).json(response);
-  } catch {
+  } catch (err) {
+    logGeminiDiagnostic({
+      endpoint: '/api/interpret',
+      err,
+      configuredModel: resolveGeminiModel(),
+      hasApiKey: Boolean(typeof process !== 'undefined' && process.env?.GEMINI_API_KEY),
+      endpointType: 'interpret',
+    });
+
     // Sanitize error output - never expose internal stack traces or environment secrets
     return res.status(500).json({
       success: false,

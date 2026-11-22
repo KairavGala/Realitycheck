@@ -142,4 +142,155 @@ describe('ScenarioInterpretationSchema', () => {
     expect(InputSourceEnum.safeParse('clarification').success).toBe(true);
     expect(InputSourceEnum.safeParse('guessed').success).toBe(false);
   });
+
+  describe('Nullish & Missing Fields Resilience (Regression Suite)', () => {
+    const baseValidPayload = {
+      selectedModelId: 'compound-growth',
+      confidence: 0.9,
+      interpretationSummary: 'Valid summary',
+      extractedInputs: {
+        initialAmount: {
+          value: 10000,
+          source: 'provided',
+          label: 'Initial Amount',
+        },
+      },
+      missingInputs: [],
+      ambiguousFields: [],
+      assumptions: [],
+    };
+
+    it('1. safely accepts and normalizes optional originalTextSnippet and unit being null to undefined', () => {
+      const payloadWithNulls = {
+        ...baseValidPayload,
+        extractedInputs: {
+          initialAmount: {
+            value: 10000,
+            source: 'provided',
+            label: 'Initial Amount',
+            unit: null,
+            originalTextSnippet: null,
+          },
+        },
+      };
+
+      const result = ScenarioInterpretationSchema.safeParse(payloadWithNulls);
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.extractedInputs.initialAmount.unit).toBeUndefined();
+        expect(result.data.extractedInputs.initialAmount.originalTextSnippet).toBeUndefined();
+      }
+    });
+
+    it('2. safely accepts payload when optional fields are completely absent', () => {
+      const payloadWithoutOptionals = {
+        selectedModelId: 'compound-growth',
+        confidence: 0.9,
+        interpretationSummary: 'Valid summary',
+        extractedInputs: {
+          initialAmount: {
+            value: 10000,
+            source: 'provided',
+            label: 'Initial Amount',
+            // unit and originalTextSnippet omitted
+          },
+        },
+        // missingInputs, ambiguousFields, assumptions, clarificationQuestions omitted
+      };
+
+      const result = ScenarioInterpretationSchema.safeParse(payloadWithoutOptionals);
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.extractedInputs.initialAmount.unit).toBeUndefined();
+        expect(result.data.extractedInputs.initialAmount.originalTextSnippet).toBeUndefined();
+        expect(result.data.missingInputs).toEqual([]);
+        expect(result.data.ambiguousFields).toEqual([]);
+        expect(result.data.assumptions).toEqual([]);
+        expect(result.data.clarificationQuestions).toEqual([]);
+      }
+    });
+
+    it('3. safely normalizes null array fields to empty arrays', () => {
+      const payloadWithNullArrays = {
+        ...baseValidPayload,
+        missingInputs: null,
+        ambiguousFields: null,
+        assumptions: null,
+        clarificationQuestions: null,
+      };
+
+      const result = ScenarioInterpretationSchema.safeParse(payloadWithNullArrays);
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.missingInputs).toEqual([]);
+        expect(result.data.ambiguousFields).toEqual([]);
+        expect(result.data.assumptions).toEqual([]);
+        expect(result.data.clarificationQuestions).toEqual([]);
+      }
+    });
+
+    it('4. strictly rejects required numerical field value when null', () => {
+      const payloadWithNullValue = {
+        ...baseValidPayload,
+        extractedInputs: {
+          initialAmount: {
+            value: null, // Required numerical field must not be null
+            source: 'provided',
+            label: 'Initial Amount',
+          },
+        },
+      };
+
+      const result = ScenarioInterpretationSchema.safeParse(payloadWithNullValue);
+      expect(result.success).toBe(false);
+    });
+
+    it('5. strictly rejects required numerical field value when invalid string', () => {
+      const payloadWithInvalidValue = {
+        ...baseValidPayload,
+        extractedInputs: {
+          initialAmount: {
+            value: 'not-a-number', // Required numerical field
+            source: 'provided',
+            label: 'Initial Amount',
+          },
+        },
+      };
+
+      const result = ScenarioInterpretationSchema.safeParse(payloadWithInvalidValue);
+      expect(result.success).toBe(false);
+    });
+
+    it('6. strictly rejects required field source when null or missing', () => {
+      const payloadWithNullSource = {
+        ...baseValidPayload,
+        extractedInputs: {
+          initialAmount: {
+            value: 10000,
+            source: null,
+            label: 'Initial Amount',
+          },
+        },
+      };
+
+      const result = ScenarioInterpretationSchema.safeParse(payloadWithNullSource);
+      expect(result.success).toBe(false);
+    });
+
+    it('7. strictly rejects required field label when null or missing', () => {
+      const payloadWithNullLabel = {
+        ...baseValidPayload,
+        extractedInputs: {
+          initialAmount: {
+            value: 10000,
+            source: 'provided',
+            label: null,
+          },
+        },
+      };
+
+      const result = ScenarioInterpretationSchema.safeParse(payloadWithNullLabel);
+      expect(result.success).toBe(false);
+    });
+  });
 });

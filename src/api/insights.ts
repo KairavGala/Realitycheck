@@ -4,6 +4,7 @@ import {
   InsightsRequestSchema,
   SupportedInsightsModelIdEnum,
 } from '../features/insights/types/insights';
+import { logGeminiDiagnostic, resolveGeminiModel } from '../services/geminiDiagnostics';
 
 /**
  * Serverless Function handler for /api/insights
@@ -78,18 +79,34 @@ export default async function handler(req: any, res: any) {
 
     const statusCode = response.success
       ? 200
-      : response.error?.code === 'API_KEY_MISSING'
+      : response.error?.code === 'API_KEY_MISSING' || response.error?.code === 'API_UNAVAILABLE'
       ? 503
+      : response.error?.code === 'RATE_LIMITED'
+      ? 429
+      : response.error?.code === 'AUTH_ERROR'
+      ? 401
+      : response.error?.code === 'PERMISSION_DENIED'
+      ? 403
+      : response.error?.code === 'MODEL_ERROR' || response.error?.code === 'API_NOT_FOUND'
+      ? 404
+      : response.error?.code === 'TIMEOUT'
+      ? 504
       : response.error?.code === 'INVALID_REQUEST' ||
         response.error?.code === 'INVALID_MODEL_ID' ||
         response.error?.code === 'INVALID_JSON'
       ? 400
-      : response.error?.code === 'RATE_LIMITED'
-      ? 429
       : 500;
 
     return res.status(statusCode).json(response);
-  } catch {
+  } catch (err) {
+    logGeminiDiagnostic({
+      endpoint: '/api/insights',
+      err,
+      configuredModel: resolveGeminiModel(),
+      hasApiKey: Boolean(typeof process !== 'undefined' && process.env?.GEMINI_API_KEY),
+      endpointType: 'insights',
+    });
+
     // Sanitize error output - never expose internal stack traces or environment secrets
     return res.status(500).json({
       success: false,

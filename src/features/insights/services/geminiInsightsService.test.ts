@@ -59,7 +59,7 @@ vi.mock('@google/genai', () => {
               },
             ],
             mode: 'ai',
-            modelUsed: 'gemini-2.5-flash',
+            modelUsed: 'gemini-3.5-flash-lite',
             generatedAt: '2026-11-21T00:00:00.000Z',
           }),
         }),

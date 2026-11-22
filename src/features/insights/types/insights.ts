@@ -110,6 +110,9 @@ export type InsightsRequest = z.infer<typeof InsightsRequestSchema>;
 
 export type InsightsErrorCode =
   | 'API_KEY_MISSING'
+  | 'AUTH_ERROR'
+  | 'PERMISSION_DENIED'
+  | 'MODEL_ERROR'
   | 'EMPTY_REQUEST'
   | 'INVALID_REQUEST'
   | 'INVALID_JSON'
